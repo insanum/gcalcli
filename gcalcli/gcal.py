@@ -469,7 +469,8 @@ class GoogleCalendarInterface:
                 if now_in_week and not now_marker_printed:
                     if (days_since_epoch(self.now) <
                             days_since_epoch(event['s'])):
-                        week_events[event_daynum].append(
+                        today_column = self._cal_weekday_num(self.now)
+                        week_events[today_column].append(
                                 EventTitle(
                                     '\n' + self.width['day'] * '-',
                                     self.options['color_now_marker']

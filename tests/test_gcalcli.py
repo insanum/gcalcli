@@ -3,7 +3,7 @@ from __future__ import absolute_import
 import io
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from json import load
 
 import pytest
@@ -18,6 +18,7 @@ from gcalcli.argparsers import (
     get_updates_parser,
 )
 from gcalcli.cli import parse_cal_names
+from gcalcli.config import WeekStart
 from gcalcli.utils import parse_reminder
 from tests._utils import CallMatcher, create_ics_content
 
@@ -93,6 +94,49 @@ def test_cal_query(capsys, PatchedGCalI):
     gcal.CalQuery('calm')
     captured = capsys.readouterr()
     assert captured.out.startswith(expect_top)
+
+
+@pytest.mark.parametrize(
+    'week_start, today_column', [(WeekStart.SUNDAY, 4), (WeekStart.MONDAY, 3)]
+)
+@pytest.mark.parametrize('next_event_day', [0, 1])
+def test_week_now_marker_stays_in_today(
+    PatchedGCalI, default_options, week_start, today_column, next_event_day
+):
+    default_options.update(week_start=week_start, military=True)
+    gcal = PatchedGCalI(**default_options)
+    today = datetime(2026, 6, 4, tzinfo=timezone.utc)  # Thursday
+    gcal.now = today + timedelta(hours=12)
+    week_start_dt = today - timedelta(days=today_column)
+
+    def event(start, summary):
+        return {
+            's': start,
+            'e': start + timedelta(hours=1),
+            'summary': summary,
+            'gcalcli_cal': {'accessRole': 'owner'},
+        }
+
+    events = [
+        event(today + timedelta(hours=9), 'Earlier'),
+        event(today + timedelta(days=next_event_day, hours=14), 'Later'),
+    ]
+    week = gcal._get_week_events(
+        week_start_dt, week_start_dt + timedelta(days=7), events
+    )
+
+    marker = '\n' + '-' * gcal.width['day']
+    expected_today = ['\n09:00 Earlier', marker]
+    expected_tomorrow = []
+    if next_event_day == 0:
+        expected_today.append('\n14:00 Later')
+    else:
+        expected_tomorrow.append('\n14:00 Later')
+
+    assert [entry.title for entry in week[today_column]] == expected_today
+    assert week[today_column][1].color == gcal.options['color_now_marker']
+    tomorrow = week[today_column + 1]
+    assert [entry.title for entry in tomorrow] == expected_tomorrow
 
 
 def test_add_event(PatchedGCalI):
