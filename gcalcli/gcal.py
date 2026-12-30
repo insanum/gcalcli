@@ -14,7 +14,6 @@ import sys
 import textwrap
 import time
 from typing import Any, Iterable
-from unicodedata import east_asian_width
 
 import googleapiclient.http
 from dateutil.parser import parse
@@ -22,6 +21,8 @@ from dateutil.relativedelta import relativedelta
 from dateutil.tz import tzlocal
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from wcwidth import iter_graphemes
+from wcwidth import width as terminal_width
 
 from . import actions, auth, config, env, ics, utils
 from ._types import Cache, CalendarListEntry, Event
@@ -64,8 +65,6 @@ class GoogleCalendarInterface:
     ACCESS_WRITER = 'writer'
     ACCESS_READER = 'reader'
     ACCESS_FREEBUSY = 'freeBusyReader'
-
-    UNIWIDTH = {'W': 2, 'F': 2, 'N': 1, 'Na': 1, 'H': 1, 'A': 1}
 
     def __init__(
         self,
@@ -522,57 +521,39 @@ class GoogleCalendarInterface:
         return week_events
 
     def _printed_len(self, string):
-        # We need to treat everything as unicode for this to actually give
-        # us the info we want.  Date string were coming in as `str` type
-        # so we convert them to unicode and then check their size. Fixes
-        # the output issues we were seeing around non-US locale strings
-        return sum(
-                self.UNIWIDTH[east_asian_width(char)] for char in string
-        )
+        return terminal_width(string, control_codes='ignore')
 
     def _word_cut(self, word):
-        stop = 0
-        for i, char in enumerate(word):
-            stop += self._printed_len(char)
-            if stop >= self.width['day']:
-                return stop, i + 1
+        columns = 0
+        cut_idx = 0
+        for cluster in iter_graphemes(word):
+            next_columns = columns + self._printed_len(cluster)
+            if next_columns > self.width['day'] and cut_idx:
+                break
+            columns = next_columns
+            cut_idx += len(cluster)
+        return columns, cut_idx
 
     def _next_cut(self, string):
-        print_len = 0
+        columns = 0
+        cut_idx = 0
+        for word in re.finditer(r"\S+", string):
+            end = word.end()
+            next_columns = columns + self._printed_len(string[cut_idx:end])
+            if next_columns > self.width['day']:
+                break
+            columns, cut_idx = next_columns, end
 
-        words = string.split()
-        word_lens = []
-        for i, word in enumerate(words):
-            word_lens.append(self._printed_len(word))
-
-            if (word_lens[-1] + print_len) >= self.width['day']:
-                # this many words is too many, try to cut at the prev word
-                cut_idx = len(' '.join(words[:i]))
-
-                # first word is too long, we must cut inside it
-                if cut_idx == 0:
-                    return self._word_cut(word)
-
-                return (print_len, cut_idx)
-            print_len = sum(word_lens) + i  # +i for the space between words
-
-        return (print_len, len(' '.join(words[:i])))
+        if cut_idx:
+            return columns, cut_idx
+        return self._word_cut(string)
 
     def _get_cut_index(self, event_string):
-        print_len = self._printed_len(event_string)
-
-        # newline in string is a special case
-        idx = event_string.find('\n')
-        if idx > -1 and idx <= self.width['day']:
-            return (self._printed_len(event_string[:idx]),
-                    len(event_string[:idx]))
-
-        if print_len <= self.width['day']:
-            return (print_len, len(event_string))
-
-        else:
-            # we must cut: _next_cut will loop until we find the right spot
-            return self._next_cut(event_string)
+        line = event_string.partition('\n')[0]
+        columns = self._printed_len(line)
+        if columns <= self.width['day']:
+            return columns, len(line)
+        return self._next_cut(line)
 
     def _GraphEvents(self, cmd, start_datetime, count, event_list):
         # ignore started events (i.e. events that start previous day and end

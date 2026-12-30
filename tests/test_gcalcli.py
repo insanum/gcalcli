@@ -18,6 +18,8 @@ from gcalcli.argparsers import (
     get_updates_parser,
 )
 from gcalcli.cli import parse_cal_names
+from gcalcli.gcal import EventTitle
+from gcalcli.printer import Printer
 from gcalcli.utils import parse_reminder
 from tests._utils import CallMatcher, create_ics_content
 
@@ -393,3 +395,56 @@ def test_next_cut(PatchedGCalI):
 
     event_title = "樹貞 fun fun fun"
     assert gcal._next_cut(event_title) == (8, 6)
+
+
+@pytest.mark.parametrize("text, width", [
+    ("🧑‍🏫", 2),
+    ("❤️", 2),
+    ("☺\ufe0e", 1),
+    ("e\u0301", 1),
+    ("漢字", 4),
+])
+def test_calendar_display_width(PatchedGCalI, text, width):
+    gcal = PatchedGCalI()
+    assert gcal._printed_len(text) == width
+
+
+@pytest.mark.parametrize("cluster, width", [
+    ("🧑‍🏫", 2),
+    ("❤️", 2),
+    ("e\u0301", 1),
+    ("漢", 2),
+])
+def test_calendar_wrap_keeps_graphemes_together(PatchedGCalI, cluster, width):
+    gcal = PatchedGCalI()
+    gcal.width['day'] = 10
+    word = "a" * (10 - width) + cluster
+    assert gcal._get_cut_index(word + "end") == (10, len(word))
+
+
+def test_calendar_wrap_respects_display_width_before_newline(PatchedGCalI):
+    gcal = PatchedGCalI()
+    gcal.width['day'] = 10
+    assert gcal._get_cut_index("漢字漢字漢字\nnext") == (10, 5)
+
+
+def test_calendar_wrap_preserves_spaces_in_the_source_line(PatchedGCalI):
+    gcal = PatchedGCalI()
+    gcal.width['day'] = 10
+    assert gcal._get_cut_index("one  two longer") == (8, 8)
+
+
+@pytest.mark.parametrize("view", ["calw", "calm"])
+def test_calendar_pads_an_emoji_title_in_the_grid(
+        view, capsys, default_options, PatchedGCalI, monkeypatch):
+    gcal = PatchedGCalI(**default_options)
+    gcal.width['day'] = 10
+    gcal.printer = Printer(use_color=False, art_style="unicode")
+    event = EventTitle("🧑‍🏫 class", "default")
+
+    def week_events(*args):
+        return [[event]] + [[] for _ in range(gcal.days - 1)]
+
+    monkeypatch.setattr(gcal, "_get_week_events", week_events)
+    gcal.CalQuery(view)
+    assert "│🧑‍🏫 class  │" in capsys.readouterr().out
