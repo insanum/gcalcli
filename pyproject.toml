@@ -37,6 +37,7 @@ dependencies = [
   "python-dateutil",
   "tomli; python_version < '3.11'",
   "truststore",
+  "wcwidth>=0.3.0",
 ]
 
 [project.urls]
