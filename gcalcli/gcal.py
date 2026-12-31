@@ -805,11 +805,8 @@ class GoogleCalendarInterface:
                     new_descr += wrapper.fill(line) + '\n'
             return new_descr.rstrip()
 
-        indent = 10 * ' '
         details_indent = 19 * ' '
 
-        if not prefix:
-            prefix = indent
         self.printer.msg(prefix, self.options['color_date'])
 
         happening_now = event['s'] <= self.now <= event['e']
@@ -824,29 +821,21 @@ class GoogleCalendarInterface:
                 if happening_now and not all_day \
                 else self._calendar_color(event)
 
-        time_width = '%-5s' if self.options['military'] else '%-7s'
-        if all_day:
-            fmt = '  ' + time_width + '  %s\n'
-            self.printer.msg(
-                    fmt % ('', _valid_title(event).strip()),
-                    event_color
-            )
-        else:
-            tmp_start_time_str = \
-                utils.agenda_time_fmt(event['s'], self.options['military'])
-            tmp_end_time_str = ''
-            fmt = '  ' + time_width + '   ' + time_width + '  %s\n'
-
+        military = self.options['military']
+        time_width = '%-5s' if military else '%-7s'
+        start_time = end_time = ''
+        separator = '   '
+        if not all_day:
+            start_time = utils.agenda_time_fmt(event['s'], military)
             if self.details.get('end'):
-                tmp_end_time_str = \
-                    utils.agenda_time_fmt(event['e'], self.options['military'])
-                fmt = '  ' + time_width + ' - ' + time_width + '  %s\n'
+                end_time = utils.agenda_time_fmt(event['e'], military)
+                separator = ' - '
 
-            self.printer.msg(
-                    fmt % (tmp_start_time_str, tmp_end_time_str,
-                           _valid_title(event).strip()),
-                    event_color
-            )
+        fmt = '  ' + time_width + separator + time_width + '  %s\n'
+        self.printer.msg(
+                fmt % (start_time, end_time, _valid_title(event).strip()),
+                event_color
+        )
 
         if self.details.get('calendar'):
             xstr = '%s  Calendar: %s\n' % (
@@ -1162,34 +1151,37 @@ class GoogleCalendarInterface:
     def _iterate_events(self, start_datetime, event_list, year_date=False,
                         work=None):
 
-        selected = 0
-
-        if len(event_list) == 0:
-            self.printer.msg('\nNo Events Found...\n', 'yellow')
-            return selected
-
-        # 10 chars for day and length must match 'indent' in _PrintEvent
-        day_format = '\n%Y-%m-%d' if year_date else '\n%a %b %d'
-        day = ''
-
+        day_format = '%Y-%m-%d' if year_date else '%a %b %d'
+        rows = []
+        empty = True
         for event in event_list:
+            empty = False
             if self.options['ignore_started'] and (event['s'] < self.now):
                 continue
             if self.options['ignore_declined'] and self._DeclinedEvent(event):
                 continue
 
-            selected += 1
-            tmp_day_str = event['s'].strftime(day_format)
-            prefix = None
-            if year_date or tmp_day_str != day:
-                day = prefix = tmp_day_str
+            rows.append((event, event['s'].strftime(day_format)))
+
+        if empty:
+            self.printer.msg('\nNo Events Found...\n', 'yellow')
+
+        # Localized day and month names can occupy different terminal widths.
+        day_width = max((self._printed_len(day) for _, day in rows), default=0)
+        day = ''
+        for event, label in rows:
+            prefix = ' ' * day_width
+            if year_date or label != day:
+                day = label
+                padding = day_width - self._printed_len(day)
+                prefix = '\n' + day + ' ' * padding
 
             self._PrintEvent(event, prefix)
 
             if work:
                 work(event)
 
-        return selected
+        return len(rows)
 
     def _GetAllEvents(self, cal, start, end, search_text) -> Iterable[Event]:
         pageToken = None

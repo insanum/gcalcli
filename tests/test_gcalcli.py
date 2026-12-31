@@ -3,7 +3,7 @@ from __future__ import absolute_import
 import io
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from json import load
 
 import pytest
@@ -18,6 +18,7 @@ from gcalcli.argparsers import (
     get_updates_parser,
 )
 from gcalcli.cli import parse_cal_names
+from gcalcli.printer import Printer
 from gcalcli.utils import parse_reminder
 from tests._utils import CallMatcher, create_ics_content
 
@@ -368,10 +369,63 @@ def test_parse_cal_names(PatchedGCalI):
 
 
 def test_iterate_events(capsys, PatchedGCalI):
-    gcal = PatchedGCalI()
+    gcal = PatchedGCalI(
+        ignore_started=True, ignore_declined=False, override_color=False,
+        military=True, color_date='default',
+    )
     assert gcal._iterate_events(gcal.now, []) == 0
+    assert 'No Events Found' in capsys.readouterr().out
 
-    # TODO: add some events to a list and assert their selection
+    past = {'s': gcal.now - timedelta(days=1)}
+    assert gcal._iterate_events(gcal.now, iter([past])) == 0
+    assert not capsys.readouterr().out
+
+    future = {'s': gcal.now + timedelta(hours=1),
+              'e': gcal.now + timedelta(hours=2), 'summary': 'Later'}
+    seen = []
+    events = iter([past, future])
+    assert gcal._iterate_events(gcal.now, events, work=seen.append) == 1
+    assert seen == [future]
+    assert 'Later' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('days', [
+    ('Sun Sep 21', 'Mon Sep 22'),
+    ('So Sep 21', 'Mo Sep 22'),
+    ('周日 9月 21', '周一 9月 22'),
+])
+@pytest.mark.parametrize('military, show_end', [(True, False), (False, True)])
+def test_agenda_columns(capsys, PatchedGCalI, days, military, show_end):
+    # Simulate localized dates without changing the process locale.
+    class LocalDateTime(datetime):
+        def strftime(self, fmt):
+            date = days[self.day - 21]
+            return super().strftime(fmt.replace('%a %b %d', date))
+
+    gcal = PatchedGCalI(
+        printer=Printer(use_color=False), color_date='default',
+        ignore_started=False, ignore_declined=False, override_color=False,
+        military=military, details={'end': show_end},
+    )
+
+    def event(day, hour):
+        start = LocalDateTime(2025, 9, day, hour, tzinfo=gcal.now.tzinfo)
+        duration = timedelta(hours=1) if hour else timedelta(days=1)
+        return {'s': start, 'e': start + duration, 'summary': 'Meeting'}
+
+    events = [event(21, 10), event(21, 11), event(22, 0), event(22, 10)]
+    assert gcal._iterate_events(gcal.now, events) == 4
+    rows = [row for row in capsys.readouterr().out.splitlines() if row]
+    assert rows[0].startswith(days[0])
+    assert rows[2].startswith(days[1])
+    assert rows[2][len(days[1]):].strip() == 'Meeting'
+    assert (' - ' in rows[0]) == show_end
+
+    def column(row, text):
+        return gcal._printed_len(row[:row.index(text)])
+
+    assert column(rows[0], '10:00') == column(rows[1], '11:00')
+    assert len({column(row, 'Meeting') for row in rows}) == 1
 
 
 def test_next_cut(PatchedGCalI):
