@@ -20,6 +20,7 @@ import googleapiclient.http
 from dateutil.parser import parse
 from dateutil.relativedelta import relativedelta
 from dateutil.tz import tzlocal
+from google.auth.exceptions import RefreshError
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
@@ -185,6 +186,18 @@ class GoogleCalendarInterface:
             # run init command.
             self.printer.msg('Not yet authenticated.\n')
             self.SetupAuth()
+
+        # Refresh now: left to the first API request, a rejected token is a
+        # bare traceback.
+        if self.credentials:
+            try:
+                auth.refresh_if_expired(self.credentials)
+            except RefreshError as e:
+                raise GcalcliError(
+                    f'Could not refresh the saved Google credentials: {e}\n'
+                    'Run `gcalcli init` and answer y to "Ignore and refresh?" '
+                    'to sign in again.\n'
+                )
 
         return self.credentials
 
